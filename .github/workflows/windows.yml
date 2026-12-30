@@ -30,7 +30,32 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
       - name: Build daemon and desktop shell
-        run: cargo build --release --locked -p nio-mated -p nio-mate-desktop
+        shell: bash
+        run: |
+          set +e
+          cargo build --release --locked -p nio-mated -p nio-mate-desktop 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            python3 - <<'PY'
+          import re
+          log = open("build.log", errors="replace").read()
+          blocks = re.split(r"(?m)^(?=error)", log)
+          shown = 0
+          for b in blocks:
+              if not b.startswith("error"):
+                  continue
+              text = b.strip()[:3500]
+              text = text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::error::{text}")
+              shown += 1
+              if shown >= 12:
+                  break
+          if shown == 0:
+              tail = log[-3500:].replace("%", "%25").replace("\n", "%0A")
+              print(f"::error::{tail}")
+          PY
+            exit $code
+          fi
       - name: Bundle app folder
         run: node scripts/bundle-windows.mjs
       - name: Smoke test nio-mated.exe
