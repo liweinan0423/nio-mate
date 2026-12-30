@@ -2442,6 +2442,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nio-mate-android"
+version = "2.8.0"
+dependencies = [
+ "jni",
+ "nio-mated",
+ "tokio",
+]
+
+[[package]]
 name = "nio-mate-desktop"
 version = "2.8.0"
 dependencies = [

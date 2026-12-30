@@ -1,0 +1,128 @@
+name: Android standalone
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/android-standalone]
+    tags: ["android-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Build web assets
+        run: |
+          node scripts/build-tauri.mjs
+          mkdir -p apps/android-standalone/src/main/assets
+          cp -r src-tauri/resources/web apps/android-standalone/src/main/assets/web
+          ls apps/android-standalone/src/main/assets/web | head
+      - name: Install NDK
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"'
+      - name: Build daemon library
+        shell: bash
+        run: |
+          set +e
+          NDK="$ANDROID_HOME/ndk/28.2.13676358"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$BIN/aarch64-linux-android29-clang"
+          export CXX_aarch64_linux_android="$BIN/aarch64-linux-android29-clang++"
+          export AR_aarch64_linux_android="$BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android29-clang"
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          cargo build --release --locked -p nio-mate-android --target aarch64-linux-android 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            python3 - <<'PY'
+          import re
+          log = open("build.log", errors="replace").read()
+          blocks = re.split(r"(?m)^(?=error)", log)
+          shown = 0
+          for b in blocks:
+              if not b.startswith("error"):
+                  continue
+              text = b.strip()[:3500]
+              text = text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::error::{text}")
+              shown += 1
+              if shown >= 12:
+                  break
+          if shown == 0:
+              tail = log[-3500:].replace("%", "%25").replace("\n", "%0A")
+              print(f"::error::{tail}")
+          PY
+            exit $code
+          fi
+          mkdir -p apps/android-standalone/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libnio_mate_android.so \
+             apps/android-standalone/src/main/jniLibs/arm64-v8a/
+          "$BIN/llvm-nm" -D apps/android-standalone/src/main/jniLibs/arm64-v8a/libnio_mate_android.so \
+            | grep Java_local_niomate_standalone_Daemon_nativeStart
+      - name: Signing keystore
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          cat > "$RUNNER_TEMP/signing.properties" <<PROPS
+          storeFile=release.keystore
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=nio-mate
+          PROPS
+          echo "NIO_ANDROID_SIGNING=$RUNNER_TEMP/signing.properties" >> "$GITHUB_ENV"
+      - name: Build APK
+        working-directory: apps/android-standalone
+        run: ./gradlew assembleRelease
+      - name: Package
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          APK="NIO-Mate-$VERSION-android-standalone.apk"
+          cp apps/android-standalone/build/outputs/apk/release/*.apk "$APK"
+          sha256sum "$APK" > SHA256SUMS.txt
+          ls -lh "$APK"; cat SHA256SUMS.txt
+          echo "ASSET=$APK" >> "$GITHUB_ENV"
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
+          "$AAPT" dump badging "$APK" | head -5
+          unzip -l "$APK" | grep -E "lib/arm64-v8a|assets/web/index" | head
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nio-mate-android-standalone
+          path: |
+            NIO-Mate-*-android-standalone.apk
+            SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          NIO Mate 安卓独立版（arm64）：手机自己登录蔚来账号并记录行程、电量，不需要 Docker 服务器。
+
+          安装：下载 APK 直接安装（允许浏览器/文件管理器安装未知应用）。
+          首次打开请允许通知，并在系统设置里给本应用打开「自启动」、省电策略设为「无限制」，否则 HyperOS 会杀掉后台记录。
+          数据保存在应用私有目录，卸载会清掉。本包用调试密钥签名，升级新版前需要先卸载旧版（数据会清，需重新登录）。
+          NOTES
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "NIO Mate $GITHUB_REF_NAME" --notes-file notes.md \
+            "$ASSET" SHA256SUMS.txt

@@ -1,0 +1,16 @@
+[package]
+name = "nio-mate-android"
+description = "NIO Mate standalone Android shell: runs the nio-mated daemon in-process via JNI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nio-mated = { path = "../nio-mated" }
+jni = { version = "0.21", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread"] }

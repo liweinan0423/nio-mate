@@ -38,7 +38,8 @@ pub mod workspace;
 
 use actions::DaemonActions;
 use nio_api::{build_state_with_actions, router, AppState, SessionCore, StoreWorkspace};
-use nio_auth::{Brand, SavedLogin};
+pub use nio_auth::Brand;
+use nio_auth::SavedLogin;
 use nio_store::Store;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
