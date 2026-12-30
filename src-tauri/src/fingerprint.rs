@@ -3,9 +3,16 @@
 //! window then opens that page in the system's web view and lets NIO's own script produce it.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+pub type Listener = std::os::unix::net::UnixListener;
+#[cfg(unix)]
+type Stream = std::os::unix::net::UnixStream;
+#[cfg(not(unix))]
+pub type Listener = std::net::TcpListener;
+#[cfg(not(unix))]
+type Stream = std::net::TcpStream;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -43,16 +50,34 @@ pub fn socket_path(data_dir: &Path) -> PathBuf {
     data_dir.join("fingerprint.sock")
 }
 
-pub fn bind(data_dir: &Path) -> std::io::Result<UnixListener> {
+#[cfg(unix)]
+pub fn bind(data_dir: &Path) -> std::io::Result<Listener> {
+    use std::os::unix::fs::PermissionsExt;
     let path = socket_path(data_dir);
     let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)?;
+    let listener = Listener::bind(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener)
 }
 
+/// Windows: a loopback TCP port plus a random token, both left in the socket
+/// file for `nio-mated` to read. The token keeps other local programs from
+/// asking this window to open pages; it never leaves the data directory.
+#[cfg(not(unix))]
+pub fn bind(data_dir: &Path) -> std::io::Result<Listener> {
+    let listener = Listener::bind(("127.0.0.1", 0))?;
+    let address = listener.local_addr()?;
+    let token = nio_auth::random_uuid();
+    *IPC_TOKEN.lock().unwrap() = token.clone();
+    std::fs::write(socket_path(data_dir), format!("{address}\n{token}\n"))?;
+    Ok(listener)
+}
+
+#[cfg(not(unix))]
+static IPC_TOKEN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 /// Answers one request at a time.
-pub fn listen(app: AppHandle, listener: UnixListener) {
+pub fn listen(app: AppHandle, listener: Listener) {
     std::thread::spawn(move || {
         for (number, stream) in listener.incoming().flatten().enumerate() {
             // Closing a window takes a moment, so the next request must not reuse its name.
@@ -63,11 +88,16 @@ pub fn listen(app: AppHandle, listener: UnixListener) {
     });
 }
 
-fn answer(app: &AppHandle, mut stream: UnixStream, label: &str) -> std::io::Result<()> {
+fn answer(app: &AppHandle, mut stream: Stream, label: &str) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut line = String::new();
     BufReader::new(&stream).read_line(&mut line)?;
     let request: Value = serde_json::from_str(&line).unwrap_or_default();
+    #[cfg(not(unix))]
+    if request["ipc_token"].as_str() != Some(IPC_TOKEN.lock().unwrap().as_str()) {
+        writeln!(stream, "{}", json!({ "error": "桌面端拒绝了请求" }))?;
+        return Ok(());
+    }
     let result = create(app, &request, label);
     close(app, label);
     let reply = match result {

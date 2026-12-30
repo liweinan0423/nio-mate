@@ -11,25 +11,74 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
+#[cfg(not(target_os = "macos"))]
+use geom::{NSPoint, NSRect, NSSize};
+#[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{NSEvent, NSScreen, NSWindow, NSWindowCollectionBehavior};
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+/// Plain stand-ins for the AppKit geometry types, with the same field shape,
+/// so the placement logic and its tests read the same on Windows. There the
+/// coordinates are physical pixels with y growing downwards.
+#[cfg(not(target_os = "macos"))]
+mod geom {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct NSPoint {
+        pub x: f64,
+        pub y: f64,
+    }
+    impl NSPoint {
+        pub fn new(x: f64, y: f64) -> Self {
+            Self { x, y }
+        }
+    }
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct NSSize {
+        pub width: f64,
+        pub height: f64,
+    }
+    impl NSSize {
+        pub fn new(width: f64, height: f64) -> Self {
+            Self { width, height }
+        }
+    }
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct NSRect {
+        pub origin: NSPoint,
+        pub size: NSSize,
+    }
+    impl NSRect {
+        pub fn new(origin: NSPoint, size: NSSize) -> Self {
+            Self { origin, size }
+        }
+    }
+}
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, ContextMenu, MenuBuilder, MenuItemKind};
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+#[cfg(target_os = "macos")]
 use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
 
 use crate::state::AppState;
-use crate::tray::{ns_window_ptr, run_on_main_sync, VIBRANCY_RADIUS};
+#[cfg(target_os = "macos")]
+use crate::tray::ns_window_ptr;
+use crate::tray::run_on_main_sync;
+#[cfg(target_os = "macos")]
+use crate::tray::VIBRANCY_RADIUS;
 
 /// Distance from the top left corner of the screen until the user moves the widget.
 const MARGIN: f64 = 20.0;
 const SMALL: f64 = 170.0;
+#[cfg(target_os = "macos")]
 const DESKTOP_ICON_LEVEL_KEY: i32 = 18;
 
+#[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGWindowLevelForKey(key: i32) -> i32;
@@ -238,7 +287,7 @@ fn create(app: &AppHandle, kind: Kind, state: &AppState) -> Result<WebviewWindow
     let url: tauri::Url = format!("http://127.0.0.1:{port}/tray.html?{label}")
         .parse()
         .map_err(|e| format!("invalid widget url: {e}"))?;
-    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title(format!("NIO Mate {}", kind.name()))
         .initialization_script(include_str!("shim_tray.js"))
         .initialization_script(start)
@@ -255,30 +304,35 @@ fn create(app: &AppHandle, kind: Kind, state: &AppState) -> Result<WebviewWindow
         .on_navigation(move |u| {
             u.scheme() == "http" && u.host_str() == Some("127.0.0.1") && u.port() == Some(port)
         })
-        .on_new_window(|_url, _feature| NewWindowResponse::Deny)
-        .build()
-        .map_err(|e| e.to_string())?;
-    let handle = window.clone();
-    run_on_main_sync(app, move || -> Result<(), String> {
-        let ns_window: &NSWindow = unsafe { &*ns_window_ptr(&handle)? };
-        ns_window.setLevel(unsafe { CGWindowLevelForKey(DESKTOP_ICON_LEVEL_KEY) } as isize + 1);
-        ns_window.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::IgnoresCycle,
-        );
-        // Hiding the app (⌘H) leaves the widget on the desktop.
-        ns_window.setCanHide(false);
-        ns_window.setHasShadow(true);
-        apply_vibrancy(
-            &handle,
-            NSVisualEffectMaterial::Popover,
-            // The widget never becomes the key window, which would leave it greyed out.
-            Some(NSVisualEffectState::Active),
-            Some(VIBRANCY_RADIUS),
-        )
-        .map_err(|e| e.to_string())
-    })??;
+        .on_new_window(|_url, _feature| NewWindowResponse::Deny);
+    // Windows has no desktop layer to sit in; the widget floats on top instead.
+    #[cfg(target_os = "windows")]
+    let builder = builder.always_on_top(true).shadow(true);
+    let window = builder.build().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        let handle = window.clone();
+        run_on_main_sync(app, move || -> Result<(), String> {
+            let ns_window: &NSWindow = unsafe { &*ns_window_ptr(&handle)? };
+            ns_window.setLevel(unsafe { CGWindowLevelForKey(DESKTOP_ICON_LEVEL_KEY) } as isize + 1);
+            ns_window.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::Stationary
+                    | NSWindowCollectionBehavior::IgnoresCycle,
+            );
+            // Hiding the app (⌘H) leaves the widget on the desktop.
+            ns_window.setCanHide(false);
+            ns_window.setHasShadow(true);
+            apply_vibrancy(
+                &handle,
+                NSVisualEffectMaterial::Popover,
+                // The widget never becomes the key window, which would leave it greyed out.
+                Some(NSVisualEffectState::Active),
+                Some(VIBRANCY_RADIUS),
+            )
+            .map_err(|e| e.to_string())
+        })??;
+    }
     Ok(window)
 }
 
@@ -293,6 +347,7 @@ fn overlap(a: NSRect, b: NSRect) -> f64 {
 /// Where the widget goes: at its corner, moved fully onto the screen it covers most. At the left
 /// edge of the first screen, `top` from its upper edge, when it has no corner yet or its screen is
 /// gone.
+#[cfg(target_os = "macos")]
 fn fit(corner: Option<Corner>, size: NSSize, screens: &[NSRect], top: f64) -> NSRect {
     let at = |(left, top): Corner| NSRect::new(NSPoint::new(left, top - size.height), size);
     let wanted = corner.map(at).and_then(|rect| {
@@ -329,7 +384,49 @@ fn fit(corner: Option<Corner>, size: NSSize, screens: &[NSRect], top: f64) -> NS
     }
 }
 
+/// Windows twin of `fit`: the corner is the physical top-left, y grows down.
+#[cfg(not(target_os = "macos"))]
+fn fit(corner: Option<Corner>, size: NSSize, screens: &[NSRect], top: f64) -> NSRect {
+    let wanted = corner.and_then(|(left, top)| {
+        let rect = NSRect::new(NSPoint::new(left, top), size);
+        let screen = screens
+            .iter()
+            .max_by(|a, b| overlap(rect, **a).total_cmp(&overlap(rect, **b)))
+            .filter(|screen| overlap(rect, *screen) > 0.0)?;
+        Some((rect, *screen))
+    });
+    match (wanted, screens.first()) {
+        (Some((rect, screen)), _) => {
+            let inside = |value: f64, start: f64, room: f64| value.min(start + room).max(start);
+            NSRect::new(
+                NSPoint::new(
+                    inside(
+                        rect.origin.x,
+                        screen.origin.x,
+                        screen.size.width - size.width,
+                    ),
+                    inside(
+                        rect.origin.y,
+                        screen.origin.y,
+                        screen.size.height - size.height,
+                    ),
+                ),
+                size,
+            )
+        }
+        (None, Some(first)) => NSRect::new(
+            NSPoint::new(first.origin.x + MARGIN, first.origin.y + top),
+            size,
+        ),
+        (None, None) => NSRect::new(
+            NSPoint::new(corner.unwrap_or_default().0, corner.unwrap_or_default().1),
+            size,
+        ),
+    }
+}
+
 /// Puts the widget where it belongs, in its new size if it has one, and shows it.
+#[cfg(target_os = "macos")]
 fn place(app: &AppHandle, kind: Kind, size: Option<NSSize>) -> Result<(), String> {
     let state = state(app);
     let Some(window) = kind.controller(&state).window.lock().unwrap().clone() else {
@@ -359,8 +456,62 @@ fn place(app: &AppHandle, kind: Kind, size: Option<NSSize>) -> Result<(), String
     })?
 }
 
+/// Windows: size from the page is logical; positions and screens are physical.
+#[cfg(not(target_os = "macos"))]
+fn place(app: &AppHandle, kind: Kind, size: Option<NSSize>) -> Result<(), String> {
+    let state = state(app);
+    let Some(window) = kind.controller(&state).window.lock().unwrap().clone() else {
+        return Ok(());
+    };
+    if size.is_none() && !window.is_visible().unwrap_or(false) {
+        return Ok(());
+    }
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let current = window.outer_size().map_err(|e| e.to_string())?;
+    let size = match size {
+        Some(logical) => NSSize::new(logical.width * scale, logical.height * scale),
+        None => NSSize::new(current.width as f64, current.height as f64),
+    };
+    let screens: Vec<NSRect> = window
+        .available_monitors()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|monitor| {
+            let area = monitor.work_area();
+            NSRect::new(
+                NSPoint::new(area.position.x as f64, area.position.y as f64),
+                NSSize::new(area.size.width as f64, area.size.height as f64),
+            )
+        })
+        .collect();
+    let corner = load(&state, kind).corner;
+    let next = fit(corner, size, &screens, kind.first_top() * scale);
+    window
+        .set_size(tauri::PhysicalSize::new(
+            next.size.width.round() as u32,
+            next.size.height.round() as u32,
+        ))
+        .map_err(|e| e.to_string())?;
+    window
+        .set_position(tauri::PhysicalPosition::new(
+            next.origin.x.round() as i32,
+            next.origin.y.round() as i32,
+        ))
+        .map_err(|e| e.to_string())?;
+    if !window.is_visible().unwrap_or(false) {
+        window.show().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn dragging() -> bool {
     NSEvent::pressedMouseButtons() & 1 == 1
+}
+
+#[cfg(not(target_os = "macos"))]
+fn dragging() -> bool {
+    false
 }
 
 /// Back onto a screen after displays were connected, removed or changed.
@@ -374,6 +525,7 @@ pub fn keep_on_screen(app: &AppHandle) {
 
 /// macOS moves the window while the button is down and does not tell the page when it is
 /// released, so that is watched here.
+#[cfg(target_os = "macos")]
 fn drag(app: &AppHandle, kind: Kind, window: &WebviewWindow) -> Result<(), String> {
     window.start_dragging().map_err(|e| e.to_string())?;
     let app = app.clone();
@@ -395,6 +547,45 @@ fn drag(app: &AppHandle, kind: Kind, window: &WebviewWindow) -> Result<(), Strin
                 kind,
                 Saved {
                     corner,
+                    ..load(&state, kind)
+                },
+            );
+            let _ = place(&app, kind, None);
+        }
+    });
+    Ok(())
+}
+
+/// Windows: no pressed-buttons query without another crate, so the drag is
+/// over once the window has stopped moving for a while.
+#[cfg(not(target_os = "macos"))]
+fn drag(app: &AppHandle, kind: Kind, window: &WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(|e| e.to_string())?;
+    let app = app.clone();
+    let window = window.clone();
+    std::thread::spawn(move || {
+        let mut last = window.outer_position().ok();
+        let mut still = 0;
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
+            let now = window.outer_position().ok();
+            if now == last {
+                still += 1;
+                if still >= 6 {
+                    break;
+                }
+            } else {
+                still = 0;
+                last = now;
+            }
+        }
+        if let Some(position) = last {
+            let state = state(&app);
+            save(
+                &state,
+                kind,
+                Saved {
+                    corner: Some((position.x as f64, position.y as f64)),
                     ..load(&state, kind)
                 },
             );
@@ -508,6 +699,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn stays_where_it_was_put_and_always_on_a_screen() {
         let screens = [

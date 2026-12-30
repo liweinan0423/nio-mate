@@ -86,14 +86,15 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .separator()
         .item(&settings)
         .item(&autostart)
-        .separator()
+        .separator();
+    #[cfg(target_os = "macos")]
+    let app_menu = app_menu
         .services()
         .separator()
         .hide()
         .hide_others()
-        .separator()
-        .quit()
-        .build()?;
+        .separator();
+    let app_menu = app_menu.quit().build()?;
 
     let edit_menu = SubmenuBuilder::new(app, "编辑")
         .undo()
@@ -122,7 +123,9 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         }
         view = view.item(&submenu.build()?);
     }
-    let view_menu = view.separator().fullscreen().build()?;
+    #[cfg(target_os = "macos")]
+    let view = view.separator().fullscreen();
+    let view_menu = view.build()?;
 
     let window_menu = SubmenuBuilder::new(app, "窗口")
         .minimize()

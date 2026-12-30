@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! NIO Mate desktop shell (Tauri v2).
 //!
 //! The shell supervises a local `nio-mated` HTTP server (`127.0.0.1:<port>`) and then
@@ -33,7 +35,7 @@ use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use crate::state::AppState;
 use crate::supervisor::Supervisor;
 
-const DEFAULT_CONFIG: &str = "# 蔚来看板 Mac 版配置\n\
+const DEFAULT_CONFIG: &str = "# 蔚来看板桌面版配置\n\
 NIO_VEHICLE_API_URL=\n\
 NIO_VEHICLE_POLL_DRIVING_SEC=900\n\
 NIO_VEHICLE_POLL_DAY_SEC=1800\n\
@@ -236,12 +238,7 @@ fn save_export(event: DownloadEvent<'_>, saved: &Mutex<Option<PathBuf>>) -> bool
         DownloadEvent::Finished { success, .. } => {
             let path = saved.lock().unwrap().take();
             match path.filter(|_| success) {
-                Some(path) => {
-                    let _ = std::process::Command::new("open")
-                        .arg("-R")
-                        .arg(path)
-                        .spawn();
-                }
+                Some(path) => crate::util::reveal_file(&path),
                 None => eprintln!("[desktop] 导出文件保存失败"),
             }
             true
@@ -271,7 +268,7 @@ fn create_main_window(app: &tauri::AppHandle, state: &AppState, show: bool) -> R
         })
         .on_new_window(|url, _feature| {
             if matches!(url.scheme(), "http" | "https") {
-                let _ = std::process::Command::new("open").arg(url.as_str()).spawn();
+                crate::util::open_external(url.as_str());
             }
             NewWindowResponse::Deny
         })
@@ -367,7 +364,18 @@ fn main() {
                 .filter(|value| !value.trim().is_empty())
                 .map(PathBuf::from)
                 .map(Ok)
-                .unwrap_or_else(|| app.path().app_data_dir())
+                .unwrap_or_else(|| {
+                    // Windows roaming profiles would sync the database and the
+                    // login token; keep both in the local profile instead.
+                    #[cfg(windows)]
+                    {
+                        app.path().app_local_data_dir()
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        app.path().app_data_dir()
+                    }
+                })
                 .map_err(|e| format!("resolve app data dir: {e}"))?;
             std::fs::create_dir_all(&data_dir)?;
             let skip = std::env::var("NIO_SKIP_LEGACY_MIGRATION").ok().as_deref() == Some("1");
@@ -489,7 +497,11 @@ pub fn notify_hidden(app: &tauri::AppHandle) {
         .notification()
         .builder()
         .title("NIO Mate")
-        .body("窗口已隐藏，应用仍在菜单栏运行。点击菜单栏图标可重新打开。")
+        .body(if cfg!(target_os = "windows") {
+            "窗口已隐藏，应用仍在系统托盘运行。点击托盘图标可重新打开。"
+        } else {
+            "窗口已隐藏，应用仍在菜单栏运行。点击菜单栏图标可重新打开。"
+        })
         .show();
 }
 

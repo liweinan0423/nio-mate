@@ -1,14 +1,16 @@
-//! macOS login autostart via a per-user LaunchAgent plist.
+//! Login autostart: a per-user LaunchAgent plist on macOS, the HKCU Run key on Windows.
 //!
 //! The plist lives in `~/Library/LaunchAgents`; launchd loads it at the next login.
 //! Enabling does not launch the app immediately, and disabling boots the agent out
 //! best-effort so a removed plist cannot linger until logout.
 
+#[cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const LABEL: &str = "local.niomate.app";
 
+#[cfg(target_os = "macos")]
 fn xml_escape(input: &str) -> String {
     input
         .replace('&', "&amp;")
@@ -18,6 +20,7 @@ fn xml_escape(input: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+#[cfg(target_os = "macos")]
 pub fn plist_contents(exe: &Path) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -41,6 +44,7 @@ pub fn plist_contents(exe: &Path) -> String {
     )
 }
 
+#[cfg(target_os = "macos")]
 pub fn launch_agents_dir() -> PathBuf {
     std::env::var("HOME")
         .map(PathBuf::from)
@@ -48,6 +52,8 @@ pub fn launch_agents_dir() -> PathBuf {
         .join("Library/LaunchAgents")
 }
 
+#[cfg(target_os = "macos")]
+#[cfg(target_os = "macos")]
 pub fn plist_path_in(dir: &Path) -> PathBuf {
     dir.join(format!("{LABEL}.plist"))
 }
@@ -56,15 +62,18 @@ pub fn plist_path() -> PathBuf {
     plist_path_in(&launch_agents_dir())
 }
 
+#[cfg(target_os = "macos")]
 pub fn is_enabled_at(path: &Path) -> bool {
     path.is_file()
 }
 
+#[cfg(target_os = "macos")]
 pub fn is_enabled() -> bool {
     is_enabled_at(&plist_path())
 }
 
 /// Enable or disable login autostart for the current executable.
+#[cfg(target_os = "macos")]
 pub fn set_enabled(enabled: bool) -> Result<bool, String> {
     let path = plist_path();
     let exe = std::env::current_exe().map_err(|e| format!("无法确定应用路径：{e}"))?;
@@ -73,6 +82,61 @@ pub fn set_enabled(enabled: bool) -> Result<bool, String> {
     Ok(enabled)
 }
 
+// Windows: HKCU\Software\Microsoft\Windows\CurrentVersion\Run, value "NIO Mate".
+// reg.exe ships with Windows, so no registry crate is needed.
+#[cfg(target_os = "windows")]
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const RUN_VALUE: &str = "NIO Mate";
+
+#[cfg(target_os = "windows")]
+fn reg(args: &[&str]) -> std::io::Result<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    Command::new("reg")
+        .args(args)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+}
+
+#[cfg(target_os = "windows")]
+pub fn is_enabled() -> bool {
+    reg(&["query", RUN_KEY, "/v", RUN_VALUE])
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_enabled(enabled: bool) -> Result<bool, String> {
+    let output = if enabled {
+        let exe = std::env::current_exe().map_err(|e| format!("无法确定应用路径：{e}"))?;
+        let command = format!("\"{}\" --hidden", exe.display());
+        reg(&[
+            "add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &command, "/f",
+        ])
+    } else {
+        reg(&["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])
+    }
+    .map_err(|e| format!("无法修改登录时打开：{e}"))?;
+    // Deleting a value that is not there is the state the user asked for.
+    if output.status.success() || !enabled {
+        Ok(enabled)
+    } else {
+        Err("无法修改登录时打开".into())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn is_enabled() -> bool {
+    false
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn set_enabled(enabled: bool) -> Result<bool, String> {
+    let _ = enabled;
+    Err("这个系统不支持登录时打开".into())
+}
+
+#[cfg(target_os = "macos")]
 pub fn set_enabled_at(path: &Path, exe: &Path, enabled: bool) -> Result<(), String> {
     if enabled {
         if let Some(parent) = path.parent() {
@@ -92,6 +156,7 @@ pub fn set_enabled_at(path: &Path, exe: &Path, enabled: bool) -> Result<(), Stri
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn run_launchctl(enabled: bool) {
     let uid = Command::new("id")
         .arg("-u")
@@ -114,7 +179,7 @@ fn run_launchctl(enabled: bool) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 

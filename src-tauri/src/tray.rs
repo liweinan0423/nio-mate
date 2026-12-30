@@ -37,7 +37,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{
     NSPopUpMenuWindowLevel, NSVisualEffectView, NSWindow, NSWindowCollectionBehavior,
     NSWindowStyleMask,
@@ -54,6 +56,7 @@ use tauri::{
     AppHandle, PhysicalPosition, PhysicalSize, Rect, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
+#[cfg(target_os = "macos")]
 use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
 
 use crate::state::AppState;
@@ -105,7 +108,16 @@ pub fn template_icon_rgba() -> Vec<u8> {
     let mut rgba = Vec::with_capacity((TRAY_ICON_WIDTH * TRAY_ICON_HEIGHT * 4) as usize);
     for y in 0..TRAY_ICON_HEIGHT {
         for x in 0..TRAY_ICON_WIDTH {
-            rgba.extend([255, 255, 255, logo_alpha(x as f32 + 0.5, y as f32 + 0.5)]);
+            let alpha = logo_alpha(x as f32 + 0.5, y as f32 + 0.5);
+            #[cfg(target_os = "macos")]
+            rgba.extend([255, 255, 255, alpha]);
+            // Windows does not recolour tray icons: the app icon's navy tile
+            // with the white logo on it stays visible on any taskbar.
+            #[cfg(not(target_os = "macos"))]
+            {
+                let mix = |bg: u8| (bg as u32 + (255 - bg as u32) * alpha as u32 / 255) as u8;
+                rgba.extend([mix(0x14), mix(0x21), mix(0x3d), 255]);
+            }
         }
     }
     rgba
@@ -267,9 +279,22 @@ pub fn compute_placement(
     let right = work_area.x + work_area.width - panel_width - margin;
     let x = raw_x.min(right).max(left);
     let clamped_x = (x - raw_x).abs() > f64::EPSILON;
-    let y = (tray.y + tray.height + gap).round();
-    let max_height =
-        (PANEL_MAX_HEIGHT_FLOOR * scale).max(work_area.y + work_area.height - y - margin);
+    #[cfg(not(target_os = "windows"))]
+    let (y, max_height) = {
+        let y = (tray.y + tray.height + gap).round();
+        let max_height =
+            (PANEL_MAX_HEIGHT_FLOOR * scale).max(work_area.y + work_area.height - y - margin);
+        (y, max_height)
+    };
+    // The Windows taskbar sits at the bottom, so the panel opens above it and
+    // its height is limited by the room up to the top of the work area.
+    #[cfg(target_os = "windows")]
+    let (y, max_height) = {
+        let max_height = (PANEL_MAX_HEIGHT_FLOOR * scale).max(tray.y - gap - work_area.y - margin);
+        let height = panel_height.min(max_height);
+        let y = (tray.y - gap - height).round().max(work_area.y + margin);
+        (y, max_height)
+    };
     let shrunk = panel_height > max_height;
     let height = if shrunk { max_height } else { panel_height };
     Placement {
@@ -383,7 +408,10 @@ pub fn fallback_tray_rect(app: &AppHandle) -> Option<PhysRect> {
     };
     Some(PhysRect {
         x: bounds.right() - 160.0 * s,
+        #[cfg(not(target_os = "windows"))]
         y: bounds.y,
+        #[cfg(target_os = "windows")]
+        y: bounds.bottom() - 24.0 * s,
         width: 24.0 * s,
         height: 24.0 * s,
     })
@@ -452,7 +480,7 @@ pub struct PanelEvent {
 // ---------------------------------------------------------------------------------------------
 
 /// Runtime NSWindow frame in screen points (AppKit coordinates).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WindowFrame {
     pub x: f64,
     pub y: f64,
@@ -461,7 +489,7 @@ pub struct WindowFrame {
 }
 
 /// Runtime-introspected NSWindow state shared by the panel and the login windows.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NativeWindowState {
     pub level: isize,
     pub collection_behavior_raw: usize,
@@ -483,7 +511,7 @@ pub struct NativeWindowState {
     pub is_miniaturized: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NativePanelInfo {
     pub level: isize,
     pub expected_level: isize,
@@ -517,6 +545,7 @@ pub struct NativePanelInfo {
     pub vibrancy_error: Option<String>,
 }
 
+#[cfg(target_os = "macos")]
 fn expected_collection_behavior() -> NSWindowCollectionBehavior {
     NSWindowCollectionBehavior::CanJoinAllSpaces
         | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -527,6 +556,7 @@ pub(crate) fn run_on_main_sync<T: Send + 'static>(
     app: &AppHandle,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
+    #[cfg(target_os = "macos")]
     if MainThreadMarker::new().is_some() {
         return Ok(f());
     }
@@ -539,6 +569,7 @@ pub(crate) fn run_on_main_sync<T: Send + 'static>(
         .map_err(|e| format!("main-thread task failed: {e}"))
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn ns_window_ptr(panel: &WebviewWindow) -> Result<*mut NSWindow, String> {
     let ptr = panel
         .ns_window()
@@ -552,6 +583,7 @@ pub(crate) fn ns_window_ptr(panel: &WebviewWindow) -> Result<*mut NSWindow, Stri
 /// Has a window that starts hidden on screen for a moment, fully transparent and without focus.
 /// In a window that never was on screen, WebKit can keep its 60 Hz display timer running for good
 /// after any change of the page.
+#[cfg(target_os = "macos")]
 pub fn show_once_unseen(app: &AppHandle, window: &WebviewWindow) {
     let (app, window) = (app.clone(), window.clone());
     std::thread::spawn(move || {
@@ -582,6 +614,7 @@ pub fn show_once_unseen(app: &AppHandle, window: &WebviewWindow) {
 }
 
 /// Ends the unseen moment of a window that is being opened. Returns whether it was in one.
+#[cfg(target_os = "macos")]
 pub fn end_unseen(app: &AppHandle, window: &WebviewWindow) -> bool {
     let window = window.clone();
     run_on_main_sync(app, move || {
@@ -596,12 +629,23 @@ pub fn end_unseen(app: &AppHandle, window: &WebviewWindow) -> bool {
     .unwrap_or(false)
 }
 
+/// WebView2 does not have WebKit's hidden-window timer problem, so there is
+/// no unseen moment to stage on Windows.
+#[cfg(not(target_os = "macos"))]
+pub fn show_once_unseen(_app: &AppHandle, _window: &WebviewWindow) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn end_unseen(_app: &AppHandle, _window: &WebviewWindow) -> bool {
+    false
+}
+
 /// Apply the macOS-native panel behavior (must run on the main thread):
 /// - `NSWindow.level = NSPopUpMenuWindowLevel` (101; Electron `setAlwaysOnTop(true, "pop-up-menu")`)
 /// - `collectionBehavior = CanJoinAllSpaces | FullScreenAuxiliary | IgnoresCycle`
 /// - `hasShadow = true` (follows the rounded material), `hidesOnDeactivate = false`, `movable = false`
 /// - vibrancy via `window-vibrancy` 0.9.0: `NSVisualEffectMaterial::Popover`, state
 ///   `FollowsWindowActiveState`, radius 20 (requires `transparent(true)` + `macOSPrivateApi`).
+#[cfg(target_os = "macos")]
 pub fn apply_native_panel_behavior(
     app: &AppHandle,
     panel: &WebviewWindow,
@@ -610,6 +654,19 @@ pub fn apply_native_panel_behavior(
     run_on_main_sync(app, move || apply_native_panel_behavior_inner(&panel))?
 }
 
+/// Windows: a plain always-on-top frameless window. The panel already asks for
+/// that in its builder; this only restates it and reports a neutral state.
+#[cfg(not(target_os = "macos"))]
+pub fn apply_native_panel_behavior(
+    _app: &AppHandle,
+    panel: &WebviewWindow,
+) -> Result<NativePanelInfo, String> {
+    let _ = panel.set_always_on_top(true);
+    let _ = panel.set_shadow(true);
+    Ok(NativePanelInfo::default())
+}
+
+#[cfg(target_os = "macos")]
 fn apply_native_panel_behavior_inner(panel: &WebviewWindow) -> Result<NativePanelInfo, String> {
     let ptr = ns_window_ptr(panel)?;
     let ns_window: &NSWindow = unsafe { &*ptr };
@@ -640,6 +697,7 @@ fn apply_native_panel_behavior_inner(panel: &WebviewWindow) -> Result<NativePane
     Ok(info)
 }
 
+#[cfg(target_os = "macos")]
 fn collection_behavior_flags(behavior: NSWindowCollectionBehavior) -> Vec<String> {
     let mut flags = Vec::new();
     if behavior.contains(NSWindowCollectionBehavior::CanJoinAllSpaces) {
@@ -654,6 +712,7 @@ fn collection_behavior_flags(behavior: NSWindowCollectionBehavior) -> Vec<String
     flags
 }
 
+#[cfg(target_os = "macos")]
 fn style_mask_flags(mask: NSWindowStyleMask) -> Vec<String> {
     let mut flags = Vec::new();
     for (name, bit) in [
@@ -675,6 +734,7 @@ fn style_mask_flags(mask: NSWindowStyleMask) -> Vec<String> {
 }
 
 /// Read the NSWindow state via AppKit getters (no mutations).
+#[cfg(target_os = "macos")]
 fn read_window_state(ns_window: &NSWindow) -> NativeWindowState {
     let behavior = ns_window.collectionBehavior();
     let mask = ns_window.styleMask();
@@ -707,6 +767,7 @@ fn read_window_state(ns_window: &NSWindow) -> NativeWindowState {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn inspect_native_inner(ns_window: &NSWindow) -> NativePanelInfo {
     let ws = read_window_state(ns_window);
     let mut view_present = false;
@@ -1073,8 +1134,12 @@ pub fn setup_tray(app: &AppHandle, state: &Arc<AppState>) -> Result<TrayInfo, St
 
     let state_for_menu = state.clone();
     let state_for_click = state.clone();
-    let tray = TrayIconBuilder::with_id(TRAY_ID)
-        .icon_templated(icon)
+    let tray = TrayIconBuilder::with_id(TRAY_ID);
+    #[cfg(target_os = "macos")]
+    let tray = tray.icon_templated(icon);
+    #[cfg(not(target_os = "macos"))]
+    let tray = tray.icon(icon);
+    let tray = tray
         .tooltip(TRAY_TOOLTIP)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -1328,7 +1393,20 @@ pub fn resize_panel(window: &WebviewWindow, requested_height: f64) -> Result<(),
     let height = (requested_height.ceil().max(220.0) * scale).min(max_height);
     window
         .set_size(PhysicalSize::new(size.width, height.round() as u32))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // On Windows the panel sits above the taskbar: growing it moves the top
+    // edge up so the bottom edge stays where it was placed.
+    #[cfg(target_os = "windows")]
+    {
+        let bottom = position.y + size.height as i32;
+        let y = bottom - height.round() as i32;
+        if y != position.y {
+            window
+                .set_position(PhysicalPosition::new(position.x, y))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1357,6 +1435,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn template_icon_is_rgba_with_glyph_and_transparent_background() {
         let rgba = template_icon_rgba();
@@ -1380,6 +1459,7 @@ mod tests {
             .all(|p| p[0] == 255 && p[1] == 255 && p[2] == 255));
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn placement_centers_panel_under_tray_with_6px_gap() {
         let tray = rect(2600.0, 0.0, 68.0, 30.0);
@@ -1396,6 +1476,7 @@ mod tests {
         assert_eq!(p.margin_px, 8.0);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn placement_clamps_x_to_work_area_with_8px_margin() {
         let work = rect(0.0, 30.0, 3440.0, 1320.0);
@@ -1413,6 +1494,7 @@ mod tests {
         assert!(!mid.clamped_x);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn placement_narrow_work_area_matches_electron_max_min_order() {
         // Work area narrower than panel + 16: Electron's outer Math.max picks area.x + 8.
@@ -1423,6 +1505,7 @@ mod tests {
         assert!(p.clamped_x);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn placement_shrinks_height_and_keeps_240_floor() {
         // Normal shrink: maxHeight = area.bottom (30 + 400) - y (36) - 8 = 386.
@@ -1441,6 +1524,7 @@ mod tests {
         assert_eq!(p2.height, 240);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn placement_preserves_smaller_current_height() {
         // Height after a previous shrink is preserved; placement never grows it back.
@@ -1450,6 +1534,7 @@ mod tests {
         assert!(!p.shrunk);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn placement_scales_gap_margin_and_floors_on_retina() {
         let tray = rect(5200.0, 0.0, 136.0, 60.0);
@@ -1603,16 +1688,21 @@ mod tests {
         assert_eq!(PANEL_MARGIN, 8.0);
         assert_eq!(PANEL_MAX_HEIGHT_FLOOR, 240.0);
         assert_eq!(DEBOUNCE_MS, 350.0);
-        assert_eq!(NSPopUpMenuWindowLevel, 101);
-        // CanJoinAllSpaces (1) | IgnoresCycle (64) | FullScreenAuxiliary (256) = 321.
-        assert_eq!(expected_collection_behavior().0, 321);
-        assert_eq!(
-            collection_behavior_flags(expected_collection_behavior()).len(),
-            3
-        );
-        let panel_style = style_mask_flags(NSWindowStyleMask::FullSizeContentView);
-        assert_eq!(panel_style, vec!["FullSizeContentView (1<<15)".to_string()]);
-        assert!(style_mask_flags(NSWindowStyleMask::Titled).contains(&"Titled (1<<0)".to_string()));
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(NSPopUpMenuWindowLevel, 101);
+            // CanJoinAllSpaces (1) | IgnoresCycle (64) | FullScreenAuxiliary (256) = 321.
+            assert_eq!(expected_collection_behavior().0, 321);
+            assert_eq!(
+                collection_behavior_flags(expected_collection_behavior()).len(),
+                3
+            );
+            let panel_style = style_mask_flags(NSWindowStyleMask::FullSizeContentView);
+            assert_eq!(panel_style, vec!["FullSizeContentView (1<<15)".to_string()]);
+            assert!(
+                style_mask_flags(NSWindowStyleMask::Titled).contains(&"Titled (1<<0)".to_string())
+            );
+        }
         assert_eq!(VIBRANCY_MATERIAL_POPOVER, 6);
         assert_eq!(VIBRANCY_RADIUS, 20.0);
     }

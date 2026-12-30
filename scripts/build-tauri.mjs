@@ -12,7 +12,13 @@ const loginDist = path.join(root, "src-tauri", "dist");
 fs.rmSync(resources, { recursive: true, force: true });
 fs.mkdirSync(resources, { recursive: true });
 // Always built again: pages left over from an earlier build once ended up in the app unnoticed.
-execFileSync("npx", ["vite", "build", "--logLevel", "error"], { cwd: root, stdio: "inherit" });
+// Run Vite through Node directly: npx is a .cmd shim on Windows, which
+// execFileSync cannot spawn without a shell.
+execFileSync(
+  process.execPath,
+  [path.join(root, "node_modules", "vite", "bin", "vite.js"), "build", "--logLevel", "error"],
+  { cwd: root, stdio: "inherit" },
+);
 
 // 1. The desktop embeds two pages of the web dashboard.
 const web = path.join(root, "apps", "web");

@@ -368,9 +368,7 @@ enum RadioCommand {
 
 /// The full player in the browser.
 pub fn open_radio() {
-    let _ = std::process::Command::new("open")
-        .arg("https://nio.k4le.top/")
-        .spawn();
+    crate::util::open_external("https://nio.k4le.top/");
 }
 
 /// Where NIO Radio is shown; with `place` and `on` that is changed first.

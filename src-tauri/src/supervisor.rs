@@ -48,6 +48,13 @@ fn current_exe_ancestors() -> Vec<PathBuf> {
 
 /// Resource directory layout in a bundled `.app`:
 /// `Contents/Resources/app/web`, `Contents/Resources/bin/nio-mated`.
+/// The backend binary's file name on this platform.
+pub const MATED_BIN: &str = if cfg!(windows) {
+    "nio-mated.exe"
+} else {
+    "nio-mated"
+};
+
 fn bundled_resources() -> Option<PathBuf> {
     if let Ok(raw) = std::env::var("NIO_DESKTOP_RESOURCES") {
         let path = PathBuf::from(raw);
@@ -58,7 +65,7 @@ fn bundled_resources() -> Option<PathBuf> {
     for ancestor in current_exe_ancestors() {
         let resources = ancestor.join("Resources");
         if resources.join("app/web/index.html").is_file()
-            || resources.join("bin/nio-mated").is_file()
+            || resources.join("bin").join(MATED_BIN).is_file()
         {
             return Some(resources);
         }
@@ -103,14 +110,14 @@ fn resolve_mated_bin() -> Result<PathBuf, String> {
         }
     }
     if let Some(resources) = bundled_resources() {
-        let path = resources.join("bin/nio-mated");
+        let path = resources.join("bin").join(MATED_BIN);
         if path.is_file() {
             return Ok(path);
         }
     }
     if let Some(repo) = repo_root() {
         for profile in ["debug", "release"] {
-            let path = repo.join("target").join(profile).join("nio-mated");
+            let path = repo.join("target").join(profile).join(MATED_BIN);
             if path.is_file() {
                 return Ok(path);
             }
@@ -176,7 +183,15 @@ impl Supervisor {
     }
 
     fn spawn(&self) -> Result<Child, String> {
-        let mut child = Command::new(&self.mated_bin)
+        let mut command = Command::new(&self.mated_bin);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW: the backend is a console program; without this
+            // a black console window would sit next to the app.
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command
             .env("NIO_PORT", self.port.to_string())
             .env("NIO_BIND_HOST", "127.0.0.1")
             .env("NIO_DATA_DIR", &self.data_dir)
@@ -258,7 +273,7 @@ impl Drop for Supervisor {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

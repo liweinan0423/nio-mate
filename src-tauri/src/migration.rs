@@ -55,14 +55,21 @@ fn now_ms() -> i64 {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE").map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
 }
 
 /// Candidate legacy directories, newest conventions first. Tests override with an explicit list.
 pub fn legacy_sources() -> Vec<PathBuf> {
     if let Ok(raw) = std::env::var("NIO_LEGACY_USER_DATA") {
         return raw
-            .split(':')
+            .split(if cfg!(windows) { ';' } else { ':' })
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
@@ -71,6 +78,11 @@ pub fn legacy_sources() -> Vec<PathBuf> {
     let Some(home) = home_dir() else {
         return Vec::new();
     };
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("AppData").join("Roaming"));
+    #[cfg(not(windows))]
     let base = home.join("Library/Application Support");
     vec![
         base.join("nio-mate"),
