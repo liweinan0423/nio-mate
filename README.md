@@ -119,6 +119,16 @@ Docker 版用浏览器查看。统计总览把补能、里程、电耗和花费�
 > 2. 打开「系统设置 → 隐私与安全性」，在页面下方点「仍要打开」。
 > 3. 没有这个按钮时，在终端运行 `xattr -dr com.apple.quarantine "/Applications/NIO Mate.app"`，再重新打开。
 
+### Windows 版
+
+需要 64 位 Windows 10/11 和 WebView2（Windows 11 与多数 Windows 10 已预装）。
+
+1. 在本仓库的 [Releases](https://github.com/liweinan0423/nio-mate/releases) 下载 `NIO-Mate-<版本>-windows-x64.zip`，解压到任意文件夹。
+2. 运行里面的 `NIO Mate.exe`。应用没有代码签名，SmartScreen 可能拦截：点「更多信息 → 仍要运行」。
+3. 进入 **设置 → 我的账号** 登录，之后和 Mac 版一样使用：托盘图标、桌面小组件、系统通知、开机自启都在。
+
+数据保存在 `%LOCALAPPDATA%\local.niomate.app`。升级时下载新版 zip 解压覆盖即可，数据不在程序文件夹里。
+
 ### Docker 多车看板
 
 镜像支持 x86_64 和 arm64，数据和密钥分别保存在两个卷里：
