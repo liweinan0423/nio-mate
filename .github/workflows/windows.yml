@@ -1,0 +1,95 @@
+name: Windows desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/windows-desktop]
+    tags: ["win-v*"]
+  pull_request:
+    paths:
+      - "src-tauri/**"
+      - "crates/**"
+      - "scripts/build-tauri.mjs"
+      - "scripts/bundle-windows.mjs"
+      - ".github/workflows/windows.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Build daemon and desktop shell
+        run: cargo build --release --locked -p nio-mated -p nio-mate-desktop
+      - name: Bundle app folder
+        run: node scripts/bundle-windows.mjs
+      - name: Smoke test nio-mated.exe
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "nio-mate-smoke"
+          New-Item -ItemType Directory -Force $data | Out-Null
+          $env:NIO_PORT = "17861"
+          $env:NIO_BIND_HOST = "127.0.0.1"
+          $env:NIO_DATA_DIR = $data
+          $env:NIO_KEYS_DIR = $data
+          $env:NIO_WEB_DIR = "release-windows/NIO Mate/Resources/app/web"
+          $proc = Start-Process -FilePath "release-windows/NIO Mate/Resources/bin/nio-mated.exe" -PassThru -WindowStyle Hidden
+          try {
+            $ok = $false
+            foreach ($i in 1..30) {
+              try {
+                $r = Invoke-WebRequest -Uri "http://127.0.0.1:17861/health" -TimeoutSec 2
+                if ($r.StatusCode -eq 200) { $ok = $true; break }
+              } catch { Start-Sleep -Seconds 1 }
+            }
+            if (-not $ok) { throw "nio-mated.exe did not answer /health" }
+            Write-Host "health ok"
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          $zip = "NIO-Mate-$version-windows-x64.zip"
+          Compress-Archive -Path "release-windows/NIO Mate" -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Out-File -Encoding ascii SHA256SUMS.txt
+          Get-ChildItem "release-windows/NIO Mate" -Recurse -File |
+            Select-Object FullName, Length | Format-Table -AutoSize
+          Write-Host "asset=$zip sha256=$hash"
+          "ASSET=$zip" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nio-mate-windows-x64
+          path: |
+            NIO-Mate-*-windows-x64.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/win-v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+          NIO Mate Windows desktop build (x64).
+
+          Download the zip, unzip it anywhere, run ``NIO Mate.exe``.
+          The app is not code-signed, so SmartScreen may warn on first run:
+          choose More info -> Run anyway. Data lives in ``%LOCALAPPDATA%\local.niomate.app``.
+          Requires WebView2 (preinstalled on Windows 11 and most Windows 10).
+          "@
+          gh release create $env:GITHUB_REF_NAME --verify-tag `
+            --title "NIO Mate $env:GITHUB_REF_NAME" --notes $notes `
+            $env:ASSET SHA256SUMS.txt
