@@ -9,7 +9,6 @@
 //! desktop Chrome on macOS. Only generic platform strings and the structural schema live in
 //! source; identifying values (hashes, ids, screen choice, counts, timings) come from the seed.
 
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use rand::rngs::{OsRng, StdRng};
@@ -201,11 +200,14 @@ impl DeviceProfile {
             seed: self.seed.iter().map(|byte| format!("{byte:02x}")).collect(),
         })
         .map_err(|err| format!("无法序列化设备画像: {err}"))?;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
             .open(&file)
             .and_then(|mut handle| handle.write_all(content.as_bytes()))
             .map_err(|err| format!("无法保存设备画像: {err}"))?;
@@ -398,11 +400,15 @@ mod tests {
 
     #[test]
     fn seed_file_is_private_and_reused() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("nio-profile-{}", nio_auth::random_uuid()));
         let first = DeviceProfile::load_or_create(&dir).unwrap();
-        let mode = std::fs::metadata(dir.join(PROFILE_FILE)).unwrap();
-        assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(dir.join(PROFILE_FILE)).unwrap();
+            assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+        }
         let second = DeviceProfile::load_or_create(&dir).unwrap();
         assert_eq!(first.seed(), second.seed());
         let bytes = std::fs::read(dir.join(PROFILE_FILE)).unwrap();

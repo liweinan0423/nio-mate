@@ -180,6 +180,7 @@ pub fn build_router(config: &DaemonConfig) -> Result<axum::Router, String> {
 
 /// Files written by older versions can be read by every user of the machine, although they hold
 /// orders and places.
+#[cfg(unix)]
 fn keep_files_private(dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -194,6 +195,11 @@ fn keep_files_private(dir: &Path) {
     }
 }
 
+/// Windows keeps per-user data under the user profile, whose ACL already limits
+/// access to that user; there is no mode bit to tighten.
+#[cfg(not(unix))]
+fn keep_files_private(_dir: &Path) {}
+
 /// Logins saved by older versions have no car pictures. The login check reads the vehicle list, so
 /// make it due now instead of up to six hours later.
 fn read_car_pictures_soon(session: &mut SessionCore) {
@@ -203,6 +209,23 @@ fn read_car_pictures_soon(session: &mut SessionCore) {
             session.update(&account.login.account_key(), |account| account.next_at = 0);
         }
     }
+}
+
+/// `docker stop` sends SIGTERM, which PID 1 ignores unless it is handled.
+/// Windows has no SIGTERM; the shell ends this process directly there.
+#[cfg(unix)]
+async fn terminate_signal() {
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            let _ = terminate.recv().await;
+        }
+        Err(_) => std::future::pending::<()>().await,
+    }
+}
+
+#[cfg(not(unix))]
+async fn terminate_signal() {
+    std::future::pending::<()>().await
 }
 
 pub async fn run(config: DaemonConfig) -> Result<(), String> {
@@ -218,16 +241,13 @@ pub async fn run(config: DaemonConfig) -> Result<(), String> {
     let fetching = std::env::var("NIO_FETCH_ENABLED").ok().as_deref() != Some("0");
     let updates =
         fetching.then(|| tokio::spawn(updates::run(config, state.clone(), client.clone())));
-    // `docker stop` sends SIGTERM, which PID 1 ignores unless it is handled.
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .map_err(|e| e.to_string())?;
     let app = router(state.clone());
     let app = client.map_or(app.clone(), |client| client.wrap(app));
     let server = nio_api::serve(app, state, port);
     let result = tokio::select! {
         result = server => result.map_err(|e| e.to_string()),
         _ = tokio::signal::ctrl_c() => Ok(()),
-        _ = terminate.recv() => Ok(()),
+        _ = terminate_signal() => Ok(()),
     };
     work.abort();
     if let Some(updates) = updates {

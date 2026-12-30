@@ -2051,9 +2051,25 @@ fn activity_page_url(plan_id: &str, custom: Option<&str>) -> Result<String, Stri
 async fn ask_desktop(socket: &Path, request: &Value) -> Result<String, String> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let failed = |err: std::io::Error| format!("无法连接桌面端: {err}");
+    #[cfg(unix)]
     let mut stream = tokio::net::UnixStream::connect(socket)
         .await
         .map_err(failed)?;
+    #[cfg(not(unix))]
+    let (mut stream, request) = {
+        // Windows has no Unix sockets here: the shell leaves the loopback
+        // address and a one-install token in the socket file instead.
+        let text = std::fs::read_to_string(socket).map_err(failed)?;
+        let mut lines = text.lines();
+        let address = lines.next().unwrap_or_default().trim().to_string();
+        let token = lines.next().unwrap_or_default().trim().to_string();
+        let stream = tokio::net::TcpStream::connect(&address)
+            .await
+            .map_err(failed)?;
+        let mut request = request.clone();
+        request["ipc_token"] = json!(token);
+        (stream, request)
+    };
     stream
         .write_all(format!("{request}\n").as_bytes())
         .await

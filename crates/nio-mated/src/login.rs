@@ -242,16 +242,18 @@ impl DeviceIdentity {
 
     fn save(&self, file: &Path) -> std::io::Result<()> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let content = json!({"deviceId": self.id, "terminal": self.terminal});
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
             .open(file)?
             .write_all(content.to_string().as_bytes())
     }
@@ -720,13 +722,17 @@ mod tests {
 
     #[test]
     fn the_device_stays_the_same_between_logins() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("nio-device-{}", nio_auth::random_uuid()));
         let first = DeviceIdentity::load(&dir);
         assert_eq!(first.id.len(), 28);
         assert_eq!(DeviceIdentity::load(&dir).id, first.id);
-        let mode = std::fs::metadata(dir.join("login-device.json")).unwrap();
-        assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(dir.join("login-device.json")).unwrap();
+            assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
