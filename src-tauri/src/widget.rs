@@ -68,6 +68,7 @@ use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectStat
 use crate::state::AppState;
 #[cfg(target_os = "macos")]
 use crate::tray::ns_window_ptr;
+#[cfg(target_os = "macos")]
 use crate::tray::run_on_main_sync;
 #[cfg(target_os = "macos")]
 use crate::tray::VIBRANCY_RADIUS;
@@ -392,8 +393,8 @@ fn fit(corner: Option<Corner>, size: NSSize, screens: &[NSRect], top: f64) -> NS
         let screen = screens
             .iter()
             .max_by(|a, b| overlap(rect, **a).total_cmp(&overlap(rect, **b)))
-            .filter(|screen| overlap(rect, *screen) > 0.0)?;
-        Some((rect, *screen))
+            .filter(|screen| overlap(rect, **screen) > 0.0)?;
+        Some((rect, **screen))
     });
     match (wanted, screens.first()) {
         (Some((rect, screen)), _) => {

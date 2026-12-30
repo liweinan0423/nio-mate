@@ -53,11 +53,11 @@ pub fn launch_agents_dir() -> PathBuf {
 }
 
 #[cfg(target_os = "macos")]
-#[cfg(target_os = "macos")]
 pub fn plist_path_in(dir: &Path) -> PathBuf {
     dir.join(format!("{LABEL}.plist"))
 }
 
+#[cfg(target_os = "macos")]
 pub fn plist_path() -> PathBuf {
     plist_path_in(&launch_agents_dir())
 }
