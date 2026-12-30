@@ -394,7 +394,7 @@ fn fit(corner: Option<Corner>, size: NSSize, screens: &[NSRect], top: f64) -> NS
             .iter()
             .max_by(|a, b| overlap(rect, **a).total_cmp(&overlap(rect, **b)))
             .filter(|screen| overlap(rect, **screen) > 0.0)?;
-        Some((rect, **screen))
+        Some((rect, *screen))
     });
     match (wanted, screens.first()) {
         (Some((rect, screen)), _) => {
